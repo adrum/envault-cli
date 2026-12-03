@@ -140,3 +140,120 @@ mod tests {
         assert_eq!(base_url("http://localhost:8000"), "http://localhost:8000");
     }
 }
+
+/// An app you can see, from `GET /api/v2/apps`.
+#[derive(Debug, Deserialize)]
+pub struct ListedApp {
+    pub id: u64,
+    pub name: String,
+    pub slug: String,
+    pub environments: Vec<Environment>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AppList {
+    apps: Vec<ListedApp>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct User {
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NamedApp {
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct KeyValue {
+    pub key: String,
+    pub value: String,
+}
+
+/// One environment's values, from `GET /api/v2/apps/{app}/environments/{env}/variables`.
+#[derive(Debug, Deserialize)]
+pub struct EnvironmentValues {
+    pub app: NamedApp,
+    pub environment: Environment,
+    pub variables: Vec<KeyValue>,
+}
+
+impl EnvironmentValues {
+    pub fn values(&self) -> Vec<(String, String)> {
+        self.variables
+            .iter()
+            .map(|v| (v.key.clone(), v.value.clone()))
+            .collect()
+    }
+}
+
+/// GETs a v2 endpoint with your `envault login` for the server, refreshing
+/// the login once if the server rejects it.
+fn get_v2<T: serde::de::DeserializeOwned>(
+    store: &std::path::Path,
+    server: &str,
+    path: &str,
+) -> Result<T> {
+    let url = format!("{}/api/v2/{path}", base_url(server));
+    let send = |token: &str| {
+        client()?
+            .get(&url)
+            .bearer_auth(token)
+            .header("Accept", "application/json")
+            .send()
+            .with_context(|| format!("couldn't reach {}", base_url(server)))
+    };
+
+    let mut response = send(&crate::auth::access_token(store, server)?)?;
+    if response.status().as_u16() == 401 {
+        response = send(&crate::auth::force_refresh(store, server)?)?;
+    }
+
+    match response.status().as_u16() {
+        200 => response
+            .json()
+            .context("unexpected response from the server"),
+        401 => bail!(
+            "your login to {} is no longer valid. Run `envault login {server}` again.",
+            base_url(server)
+        ),
+        403 => bail!(
+            "your account can't read that (or this login was approved without access to values)."
+        ),
+        404 => bail!("that app or environment doesn't exist, or you can't see it."),
+        status => bail!("the server answered {status}."),
+    }
+}
+
+pub fn user(store: &std::path::Path, server: &str) -> Result<User> {
+    get_v2(store, server, "user")
+}
+
+pub fn apps(store: &std::path::Path, server: &str) -> Result<Vec<ListedApp>> {
+    Ok(get_v2::<AppList>(store, server, "apps")?.apps)
+}
+
+pub fn environment_values(
+    store: &std::path::Path,
+    server: &str,
+    app: &str,
+    environment: &str,
+) -> Result<EnvironmentValues> {
+    let encode = |s: &str| {
+        s.replace('%', "%25")
+            .replace('/', "%2F")
+            .replace('?', "%3F")
+            .replace('#', "%23")
+    };
+    get_v2(
+        store,
+        server,
+        &format!(
+            "apps/{}/environments/{}/variables",
+            encode(app),
+            encode(environment)
+        ),
+    )
+}

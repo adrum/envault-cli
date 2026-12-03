@@ -29,7 +29,10 @@ pub struct Connection {
     /// The app id. Named `environment` for compatibility with the Node CLI,
     /// which predates environments.
     pub environment: String,
-    pub auth_token: String,
+    /// An API token from a setup command. Absent for projects linked with
+    /// `envault link`, which use your `envault login` for the server instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filename: Option<String>,
     /// The environment slug pulls default to, when one was chosen.
@@ -97,21 +100,32 @@ fn key(root: &Path) -> String {
 }
 
 fn read_store(store: &Path) -> Result<Store> {
-    let path = store.join(STORE_FILE);
+    read_private(store, STORE_FILE)
+}
+
+fn write_store(store: &Path, contents: &Store) -> Result<()> {
+    write_private(store, STORE_FILE, contents)
+}
+
+/// Reads a JSON file from the config folder, or its default when missing.
+pub fn read_private<T: Default + for<'de> Deserialize<'de>>(store: &Path, file: &str) -> Result<T> {
+    let path = store.join(file);
     match fs::read(&path) {
         Ok(raw) => {
             serde_json::from_slice(&raw).with_context(|| format!("{} is not valid", path.display()))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
     }
 }
 
-/// Writes the store readable only by you, since it holds API tokens.
-fn write_store(store: &Path, contents: &Store) -> Result<()> {
+/// Writes a JSON file to the config folder readable only by you, since the
+/// files hold tokens. Writes to a temporary file first, so a crash can't
+/// leave a half-written file behind.
+pub fn write_private<T: Serialize>(store: &Path, file: &str, contents: &T) -> Result<()> {
     fs::create_dir_all(store).with_context(|| format!("creating {}", store.display()))?;
-    let path = store.join(STORE_FILE);
-    let temp = store.join(format!(".{STORE_FILE}.{}", std::process::id()));
+    let path = store.join(file);
+    let temp = store.join(format!(".{file}.{}", std::process::id()));
     fs::write(&temp, serde_json::to_vec_pretty(contents)?)
         .with_context(|| format!("writing {}", temp.display()))?;
     #[cfg(unix)]
@@ -231,7 +245,7 @@ mod tests {
         Connection {
             server: server.into(),
             environment: app.into(),
-            auth_token: token.into(),
+            auth_token: Some(token.into()),
             filename: None,
             env: None,
         }
@@ -254,7 +268,7 @@ mod tests {
         let found = find_project(store.path(), &nested).unwrap().unwrap();
         assert_eq!(found.root, project.path());
         assert_eq!(found.source, Source::Central);
-        assert_eq!(found.connections[0].auth_token, "x");
+        assert_eq!(found.connections[0].auth_token.as_deref(), Some("x"));
         assert!(
             !project.path().join(LEGACY_FILE).exists(),
             "nothing is written into the project"
@@ -314,8 +328,9 @@ mod tests {
         assert_eq!(
             find(&connections, Some("a.test"), Some("1"))
                 .unwrap()
-                .auth_token,
-            "y"
+                .auth_token
+                .as_deref(),
+            Some("y")
         );
         assert_eq!(find(&connections, None, None).unwrap().server, "a.test");
     }
@@ -329,7 +344,7 @@ mod tests {
 
         let found = find_project(store.path(), project.path()).unwrap().unwrap();
         assert_eq!(found.source, Source::Legacy(legacy.clone()));
-        assert_eq!(found.connections[0].auth_token, "1|abc");
+        assert_eq!(found.connections[0].auth_token.as_deref(), Some("1|abc"));
 
         migrate_legacy(store.path(), project.path(), &legacy).unwrap();
 

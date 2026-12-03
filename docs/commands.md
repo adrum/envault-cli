@@ -5,21 +5,32 @@ nav_order: 2
 
 # Commands
 
-### Setup
+### Login
 
 ```sh
-envault <server> <app> <token>
-envault setup <server> <app> <token>
+envault login envault.example.com
 ```
 
-Connects the project to the environment the token was issued for, using the setup command from an app's page. The token is single-use and expires after 10 minutes. Setup:
+Signs you in to a server in your browser (OAuth). Approve the request in the browser and the CLI is signed in; SSO and passkeys work as they do on the website. One login covers every project on the computer. Logins refresh themselves and are stored in your [config folder](configuration.md).
 
-- saves the connection, including its API token, in your [config folder](configuration.md), not in the project;
-- updates your `.env` (see the sync options below).
+Signing in over SSH or on a machine without a browser? Use `--no-browser` to print the link instead, and open it in a browser on the same computer.
 
-Commands find the project from any subfolder.
+### Link
 
-`<server>` may be a host name (HTTPS is assumed) or a full URL such as `http://localhost:8000`.
+```sh
+envault link
+envault link --app acme-storefront --env production
+```
+
+Connects the current folder to an app and environment, then syncs the `.env` file. Without flags it lists the apps and environments you can see and asks; `--app` takes an id, slug or name and `--env` a slug or name. If you're signed in to more than one server, add `--server`. Commands find the project from any subfolder.
+
+### Logout
+
+```sh
+envault logout
+```
+
+Forgets your login to a server. To revoke it on the server as well, remove it under **Settings → MCP** in Envault.
 
 ### Pull
 
@@ -28,7 +39,7 @@ envault
 envault pull
 ```
 
-Updates the `.env` file with the latest values from the environment chosen at setup.
+Updates the `.env` file with the latest values from the linked environment.
 
 | Option | What it does |
 |---|---|
@@ -60,3 +71,12 @@ envault self-update
 ```
 
 Installs the latest release for your platform after checking it against the release's SHA-256. See [updates](updates.md).
+
+### Setup tokens
+
+```sh
+envault <server> <app> <token>
+envault setup <server> <app> <token>
+```
+
+The older way to connect a project, with the one-time setup command from an app's page. It stores an API token for the project instead of using your login. It keeps working, but `envault login` and `envault link` are simpler and keep tokens off the command line.

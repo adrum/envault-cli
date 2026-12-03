@@ -17,7 +17,8 @@ The setup command shown on an app's page works with both: replace `npx envault` 
 What's different:
 
 - **No Node.js needed**: it's a single binary.
-- **No files in your project.** Connections and tokens live in your config folder, and `.gitignore` is left alone.
+- **Sign in instead of copying tokens.** `envault login` once, then `envault link` in each project.
+- **No files in your project.** Logins and links live in your config folder, and `.gitignore` is left alone.
 - **Pulls stay on one environment.** The environment chosen at setup is remembered, and `--env` picks another for one run.
 - **`envault run`** injects variables into a command without writing a `.env` file.
 - **Values are quoted so Laravel can read them**, including values with spaces, `$` or quotes, which the Node.js CLI could write in a form Laravel rejects.

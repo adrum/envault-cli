@@ -20,18 +20,25 @@ The script picks the build for your machine, checks its SHA-256 and installs it 
 
 ### Quick start
 
-1. On an app's page in Envault, pick an environment and copy its setup command.
-2. Run it in your project folder:
+1. Sign in once on this computer. Your browser opens to approve it:
 
    ```sh
-   envault envault.example.com 84632 iCNaGGLou6v0mRas
+   envault login envault.example.com
    ```
 
-3. Later, pull the latest values with:
+2. In a project folder, pick the app and environment it uses:
+
+   ```sh
+   envault link
+   ```
+
+3. Pull the latest values whenever you need them:
 
    ```sh
    envault
    ```
+
+No tokens to copy, and nothing is written into your project except `.env`.
 
 Or skip the file entirely and run your app with the variables set:
 

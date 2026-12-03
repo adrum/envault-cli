@@ -5,18 +5,23 @@ nav_order: 3
 
 # Configuration
 
-### Where connections are stored
+### Where logins and connections are stored
 
-Setup saves each project's connection in one file outside your projects:
+The CLI keeps two files in one folder outside your projects:
 
-| System | Location |
+- `credentials.json`: your `envault login` for each server;
+- `projects.json`: which app and environment each project folder is linked to.
+
+| System | Folder |
 |---|---|
-| macOS and Linux | `$XDG_CONFIG_HOME/envault/projects.json`, or `~/.config/envault/projects.json` |
-| Windows | `%APPDATA%\envault\projects.json` |
+| macOS and Linux | `$XDG_CONFIG_HOME/envault/`, or `~/.config/envault/` |
+| Windows | `%APPDATA%\envault\` |
 
-Connections are keyed by the project's folder, so nothing is written into the project and no token ends up in a working tree. The file holds API tokens, so it's readable only by you. Set `ENVAULT_CONFIG_DIR` to use another folder.
+Both files are readable only by you.
 
-If you move or rename a project folder, run its setup command again.
+Projects are keyed by folder, so nothing is written into the project. Set `ENVAULT_CONFIG_DIR` to use another folder.
+
+If you move or rename a project folder, run `envault link` in it again.
 
 ### Projects set up with the Node.js CLI
 
