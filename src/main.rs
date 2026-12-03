@@ -10,7 +10,7 @@ use std::{
     collections::HashMap,
     fs,
     io::{self, BufRead, IsTerminal, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command as Process, ExitCode},
 };
 
@@ -86,10 +86,10 @@ struct Target {
     /// Environment to use (slug or id) instead of the one chosen at setup
     #[arg(short, long, env = "ENVAULT_ENV")]
     env: Option<String>,
-    /// Pick a connection by server when .envault.json has several
+    /// Pick a connection by server when the project has several
     #[arg(long)]
     server: Option<String>,
-    /// Pick a connection by app id when .envault.json has several
+    /// Pick a connection by app id when the project has several
     #[arg(long)]
     app: Option<String>,
 }
@@ -120,7 +120,8 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
-    let dir = std::env::current_dir()?;
+    let cwd = std::env::current_dir()?;
+    let dir = cwd.canonicalize().unwrap_or(cwd);
 
     match cli.command {
         Some(Command::Setup {
@@ -153,10 +154,8 @@ fn setup(dir: &Path, server: &str, app: &str, token: &str, flags: &SyncFlags) ->
         filename: Some(flags.filename.clone().unwrap_or_else(|| ".env".into())),
         env: setup.environment.as_ref().map(|e| e.slug.clone()),
     };
-    config::save(dir, &connection)?;
-    if config::ignore_in_git(dir)? {
-        println!("Added {} to .gitignore.", config::FILE);
-    }
+    let store = config::store_dir()?;
+    config::save(&store, dir, &connection)?;
 
     let label = setup
         .environment
@@ -169,23 +168,39 @@ fn setup(dir: &Path, server: &str, app: &str, token: &str, flags: &SyncFlags) ->
     Ok(ExitCode::SUCCESS)
 }
 
-fn connection(dir: &Path, target: &Target) -> Result<config::Connection> {
-    let connections = config::load(dir)?;
-    if connections.is_empty() {
-        bail!(
-            "this project isn't connected to Envault yet. Run the setup command from the app's page in Envault."
+/// The project `dir` belongs to and the connection to use, offering to move
+/// a project's old `.envault.json` into the central store.
+fn connection(dir: &Path, target: &Target, force: bool) -> Result<(PathBuf, config::Connection)> {
+    let store = config::store_dir()?;
+    let project = config::find_project(&store, dir)?.context(
+        "this folder isn't connected to Envault yet. Run the setup command from the app's page in Envault.",
+    )?;
+
+    if let config::Source::Legacy(legacy) = &project.source {
+        let question = format!(
+            "{} holds this project's Envault token. Move it to {} and delete it?",
+            config::LEGACY_FILE,
+            store.display()
         );
+        let move_it = force || (io::stdin().is_terminal() && confirm(&question)?);
+        if move_it {
+            config::migrate_legacy(&store, &project.root, legacy)?;
+            println!("Moved {} to {}.", config::LEGACY_FILE, store.display());
+        }
     }
-    config::find(
-        &connections,
+
+    let connection = config::find(
+        &project.connections,
         target.server.as_deref(),
         target.app.as_deref(),
     )
-    .context("no connection in .envault.json matches that --server/--app")
+    .context("no connection for this project matches that --server/--app")?;
+
+    Ok((project.root, connection))
 }
 
 fn pull(dir: &Path, target: &Target, flags: &SyncFlags) -> Result<ExitCode> {
-    let connection = connection(dir, target)?;
+    let (root, connection) = connection(dir, target, flags.force)?;
     let environment = target.env.as_deref().or(connection.env.as_deref());
     let app = api::pull(
         &connection.server,
@@ -199,7 +214,7 @@ fn pull(dir: &Path, target: &Target, flags: &SyncFlags) -> Result<ExitCode> {
     }
 
     let filename = flags.filename.as_deref().unwrap_or(connection.filename());
-    sync(dir, filename, &app.values(), flags)?;
+    sync(&root, filename, &app.values(), flags)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -261,7 +276,7 @@ fn sync(dir: &Path, filename: &str, values: &[(String, String)], flags: &SyncFla
 }
 
 fn run_command(dir: &Path, target: &Target, command: &[String]) -> Result<ExitCode> {
-    let connection = connection(dir, target)?;
+    let (_, connection) = connection(dir, target, false)?;
     let environment = target.env.as_deref().or(connection.env.as_deref());
     let app = api::pull(
         &connection.server,

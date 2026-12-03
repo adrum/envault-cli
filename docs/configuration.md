@@ -5,28 +5,32 @@ nav_order: 3
 
 # Configuration
 
-### .envault.json
+### Where connections are stored
 
-Setup writes the connection to `.envault.json` in the project folder:
+Setup saves each project's connection in one file outside your projects:
 
-```json
-[{"server":"envault.example.com","environment":"84632","authToken":"…","filename":".env","envaultEnvironment":"production"}]
-```
+| System | Location |
+|---|---|
+| macOS and Linux | `$XDG_CONFIG_HOME/envault/projects.json`, or `~/.config/envault/projects.json` |
+| Windows | `%APPDATA%\envault\projects.json` |
 
-- `environment` is the **app** id (the name predates environments).
-- `envaultEnvironment` is the environment pulls use by default.
-- The file holds an API token: keep it out of version control. Setup adds it to `.gitignore` for you.
+Connections are keyed by the project's folder, so nothing is written into the project and no token ends up in a working tree. The file holds API tokens, so it's readable only by you. Set `ENVAULT_CONFIG_DIR` to use another folder.
 
-A project can hold connections to several apps or servers; pick one with `--server` and `--app`.
+If you move or rename a project folder, run its setup command again.
+
+### Projects set up with the Node.js CLI
+
+Older projects keep their connection in a `.envault.json` file in the project folder. The CLI still reads it, and offers to move it into the central file and delete it (`--force` moves it without asking).
 
 ### Environment variables
 
 | Variable | Effect |
 |---|---|
 | `ENVAULT_ENV` | Default environment for `pull` and `run`, like `--env`. |
+| `ENVAULT_CONFIG_DIR` | Where connections are stored, instead of the default above. |
 | `ENVAULT_NO_UPDATE_CHECK` | Turns off the daily update check. |
 | `ENVAULT_INSTALL_DIR` | Where `install.sh` installs the binary (default `~/.local/bin`). |
-| `ENVAULT_VERSION` | A release tag for `install.sh` to install, e.g. `v0.1.0`. |
+| `ENVAULT_VERSION` | A release tag for `install.sh` to install, e.g. `v0.2.0`. |
 
 ### How values are written
 

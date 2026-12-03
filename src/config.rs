@@ -1,15 +1,26 @@
-//! `.envault.json`: the per-project file the Node CLI also reads and writes.
-//! It holds a list of connections (server + app), each with its API token.
-//! Older single-object files and the legacy `appId`/`domain` keys are
-//! upgraded on read, as the Node CLI does.
+//! Where the CLI keeps its connections: one central file,
+//! `$XDG_CONFIG_HOME/envault/projects.json` (`~/.config/envault/` by default,
+//! `%APPDATA%\envault\` on Windows), keyed by project folder. Nothing is
+//! written into projects, so no token is left in a working tree.
+//!
+//! Projects set up with the Node CLI (or CLI 0.1) have a `.envault.json` in
+//! the project folder instead. It's still read, and can be moved into the
+//! central file.
 
-use std::{fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const FILE: &str = ".envault.json";
+/// The per-project file older versions wrote.
+pub const LEGACY_FILE: &str = ".envault.json";
+
+const STORE_FILE: &str = "projects.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,43 +45,130 @@ impl Connection {
     pub fn filename(&self) -> &str {
         self.filename.as_deref().unwrap_or(".env")
     }
+
+    fn same_target(&self, other: &Connection) -> bool {
+        self.server == other.server && self.environment == other.environment
+    }
 }
 
-/// Every connection in the file, upgraded to the current shape.
-pub fn load(dir: &Path) -> Result<Vec<Connection>> {
-    let path = dir.join(FILE);
-    let raw = match fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
-    };
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Store {
+    /// Project folder (absolute) → its connections.
+    #[serde(default)]
+    projects: BTreeMap<String, Vec<Connection>>,
+}
 
-    let parsed: Value = serde_json::from_str(&raw)
-        .with_context(|| format!("{} is not valid JSON", path.display()))?;
-    let items = match parsed {
-        Value::Array(items) => items,
-        single => vec![single],
-    };
+/// Where a project's connections were found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Central,
+    /// A `.envault.json` in the project folder.
+    Legacy(PathBuf),
+}
 
-    items
-        .into_iter()
-        .map(|mut item| {
-            if let Value::Object(map) = &mut item {
-                if let Some(app_id) = map.remove("appId") {
-                    map.entry("environment").or_insert(app_id);
-                }
-                if let Some(domain) = map.remove("domain") {
-                    map.entry("server").or_insert(domain);
-                }
-                // App ids were sometimes stored as numbers.
-                if let Some(Value::Number(n)) = map.get("environment").cloned() {
-                    map.insert("environment".into(), Value::String(n.to_string()));
-                }
+#[derive(Debug, Clone)]
+pub struct Project {
+    pub root: PathBuf,
+    pub connections: Vec<Connection>,
+    pub source: Source,
+}
+
+/// The CLI's config folder: `ENVAULT_CONFIG_DIR`, else `$XDG_CONFIG_HOME/envault`,
+/// else `~/.config/envault` (`%APPDATA%\envault` on Windows).
+pub fn store_dir() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("ENVAULT_CONFIG_DIR") {
+        return Ok(PathBuf::from(dir));
+    }
+    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir).join("envault"));
+    }
+    if cfg!(windows) {
+        return dirs::config_dir()
+            .map(|d| d.join("envault"))
+            .context("can't find the app data folder");
+    }
+    dirs::home_dir()
+        .map(|home| home.join(".config").join("envault"))
+        .context("can't find your home folder")
+}
+
+fn key(root: &Path) -> String {
+    root.to_string_lossy().into_owned()
+}
+
+fn read_store(store: &Path) -> Result<Store> {
+    let path = store.join(STORE_FILE);
+    match fs::read(&path) {
+        Ok(raw) => {
+            serde_json::from_slice(&raw).with_context(|| format!("{} is not valid", path.display()))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
+        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// Writes the store readable only by you, since it holds API tokens.
+fn write_store(store: &Path, contents: &Store) -> Result<()> {
+    fs::create_dir_all(store).with_context(|| format!("creating {}", store.display()))?;
+    let path = store.join(STORE_FILE);
+    let temp = store.join(format!(".{STORE_FILE}.{}", std::process::id()));
+    fs::write(&temp, serde_json::to_vec_pretty(contents)?)
+        .with_context(|| format!("writing {}", temp.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(store, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))?;
+    }
+    fs::rename(&temp, &path).with_context(|| format!("writing {}", path.display()))
+}
+
+/// The project `dir` belongs to: the nearest folder at or above it with
+/// connections, in the central store or in a `.envault.json`.
+pub fn find_project(store: &Path, dir: &Path) -> Result<Option<Project>> {
+    let central = read_store(store)?;
+
+    for folder in dir.ancestors() {
+        if let Some(connections) = central.projects.get(&key(folder)).filter(|c| !c.is_empty()) {
+            return Ok(Some(Project {
+                root: folder.to_path_buf(),
+                connections: connections.clone(),
+                source: Source::Central,
+            }));
+        }
+        let legacy = folder.join(LEGACY_FILE);
+        if legacy.is_file() {
+            let connections = load_legacy(&legacy)?;
+            if !connections.is_empty() {
+                return Ok(Some(Project {
+                    root: folder.to_path_buf(),
+                    connections,
+                    source: Source::Legacy(legacy),
+                }));
             }
-            serde_json::from_value(item)
-                .context("a connection in .envault.json is missing server, app or token")
-        })
-        .collect()
+        }
+    }
+
+    Ok(None)
+}
+
+/// Adds or replaces the project's connection to the same server and app.
+pub fn save(store: &Path, root: &Path, connection: &Connection) -> Result<()> {
+    let mut central = read_store(store)?;
+    let connections = central.projects.entry(key(root)).or_default();
+    match connections.iter_mut().find(|c| c.same_target(connection)) {
+        Some(existing) => *existing = connection.clone(),
+        None => connections.push(connection.clone()),
+    }
+    write_store(store, &central)
+}
+
+/// Moves a project's `.envault.json` into the central store and deletes it.
+pub fn migrate_legacy(store: &Path, root: &Path, legacy: &Path) -> Result<()> {
+    for connection in load_legacy(legacy)? {
+        save(store, root, &connection)?;
+    }
+    fs::remove_file(legacy).with_context(|| format!("removing {}", legacy.display()))
 }
 
 /// The connection for `server` + `app`, or the first one when neither is given.
@@ -90,95 +188,128 @@ pub fn find(
     }
 }
 
-/// Adds or replaces the connection for its server + app.
-pub fn save(dir: &Path, connection: &Connection) -> Result<()> {
-    let mut connections = load(dir)?;
-    match connections
-        .iter_mut()
-        .find(|c| c.server == connection.server && c.environment == connection.environment)
-    {
-        Some(existing) => *existing = connection.clone(),
-        None => connections.push(connection.clone()),
-    }
-    fs::write(dir.join(FILE), serde_json::to_string(&connections)?)
-        .with_context(|| format!("writing {FILE}"))
-}
+/// Reads a `.envault.json`, upgrading single-object files and the legacy
+/// `appId`/`domain` keys as the Node CLI does.
+fn load_legacy(path: &Path) -> Result<Vec<Connection>> {
+    let raw = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let parsed: Value = serde_json::from_str(&raw)
+        .with_context(|| format!("{} is not valid JSON", path.display()))?;
+    let items = match parsed {
+        Value::Array(items) => items,
+        single => vec![single],
+    };
 
-/// Adds `.envault.json` to an existing `.gitignore`, since it holds an API
-/// token. Returns whether it was added.
-pub fn ignore_in_git(dir: &Path) -> Result<bool> {
-    let path = dir.join(".gitignore");
-    let Ok(contents) = fs::read_to_string(&path) else {
-        return Ok(false);
-    };
-    if contents
-        .lines()
-        .any(|line| line.trim() == FILE || line.trim() == format!("/{FILE}"))
-    {
-        return Ok(false);
-    }
-    let separator = if contents.is_empty() || contents.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
-    fs::write(&path, format!("{contents}{separator}{FILE}\n"))?;
-    Ok(true)
+    items
+        .into_iter()
+        .map(|mut item| {
+            if let Value::Object(map) = &mut item {
+                if let Some(app_id) = map.remove("appId") {
+                    map.entry("environment").or_insert(app_id);
+                }
+                if let Some(domain) = map.remove("domain") {
+                    map.entry("server").or_insert(domain);
+                }
+                if let Some(Value::Number(n)) = map.get("environment").cloned() {
+                    map.insert("environment".into(), Value::String(n.to_string()));
+                }
+            }
+            serde_json::from_value(item).with_context(|| {
+                format!(
+                    "a connection in {} is missing server, app or token",
+                    path.display()
+                )
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn reads_the_node_cli_array_format() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(FILE), r#"[{"authToken":"1|abc","environment":"3","filename":".env","server":"envault.test"}]"#).unwrap();
-
-        let connections = load(dir.path()).unwrap();
-        assert_eq!(connections[0].server, "envault.test");
-        assert_eq!(connections[0].environment, "3");
-        assert_eq!(connections[0].auth_token, "1|abc");
-        assert_eq!(connections[0].env, None);
+    fn connection(server: &str, app: &str, token: &str) -> Connection {
+        Connection {
+            server: server.into(),
+            environment: app.into(),
+            auth_token: token.into(),
+            filename: None,
+            env: None,
+        }
     }
 
     #[test]
-    fn upgrades_legacy_single_object_files() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            dir.path().join(FILE),
-            r#"{"authToken":"t","appId":7,"domain":"old.test"}"#,
+    fn saves_centrally_and_finds_the_project_from_a_subfolder() {
+        let store = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let nested = project.path().join("app/Http");
+        fs::create_dir_all(&nested).unwrap();
+
+        save(
+            store.path(),
+            project.path(),
+            &connection("a.test", "1", "x"),
         )
         .unwrap();
 
-        let connection = &load(dir.path()).unwrap()[0];
-        assert_eq!(
-            (connection.server.as_str(), connection.environment.as_str()),
-            ("old.test", "7")
+        let found = find_project(store.path(), &nested).unwrap().unwrap();
+        assert_eq!(found.root, project.path());
+        assert_eq!(found.source, Source::Central);
+        assert_eq!(found.connections[0].auth_token, "x");
+        assert!(
+            !project.path().join(LEGACY_FILE).exists(),
+            "nothing is written into the project"
         );
-        assert_eq!(connection.filename(), ".env");
+    }
+
+    #[test]
+    fn the_store_is_private_to_its_owner() {
+        let store = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        save(
+            store.path(),
+            project.path(),
+            &connection("a.test", "1", "x"),
+        )
+        .unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(store.path().join(STORE_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[test]
     fn save_replaces_the_matching_connection_and_keeps_others() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut a = Connection {
-            server: "a.test".into(),
-            environment: "1".into(),
-            auth_token: "x".into(),
-            filename: None,
-            env: None,
-        };
-        let b = Connection {
-            server: "b.test".into(),
-            ..a.clone()
-        };
-        save(dir.path(), &a).unwrap();
-        save(dir.path(), &b).unwrap();
-        a.auth_token = "y".into();
-        save(dir.path(), &a).unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        save(
+            store.path(),
+            project.path(),
+            &connection("a.test", "1", "x"),
+        )
+        .unwrap();
+        save(
+            store.path(),
+            project.path(),
+            &connection("b.test", "1", "x"),
+        )
+        .unwrap();
+        save(
+            store.path(),
+            project.path(),
+            &connection("a.test", "1", "y"),
+        )
+        .unwrap();
 
-        let connections = load(dir.path()).unwrap();
+        let connections = find_project(store.path(), project.path())
+            .unwrap()
+            .unwrap()
+            .connections;
         assert_eq!(connections.len(), 2);
         assert_eq!(
             find(&connections, Some("a.test"), Some("1"))
@@ -190,15 +321,46 @@ mod tests {
     }
 
     #[test]
-    fn adds_the_config_to_gitignore_once() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(".gitignore"), "/vendor").unwrap();
+    fn reads_and_migrates_a_node_cli_project_file() {
+        let store = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let legacy = project.path().join(LEGACY_FILE);
+        fs::write(&legacy, r#"[{"authToken":"1|abc","environment":"3","filename":".env","server":"envault.test"}]"#).unwrap();
 
-        assert!(ignore_in_git(dir.path()).unwrap());
-        assert!(!ignore_in_git(dir.path()).unwrap());
+        let found = find_project(store.path(), project.path()).unwrap().unwrap();
+        assert_eq!(found.source, Source::Legacy(legacy.clone()));
+        assert_eq!(found.connections[0].auth_token, "1|abc");
+
+        migrate_legacy(store.path(), project.path(), &legacy).unwrap();
+
+        assert!(!legacy.exists());
+        let found = find_project(store.path(), project.path()).unwrap().unwrap();
+        assert_eq!(found.source, Source::Central);
+        assert_eq!(found.connections[0].environment, "3");
+    }
+
+    #[test]
+    fn upgrades_legacy_single_object_files() {
+        let project = tempfile::tempdir().unwrap();
+        let legacy = project.path().join(LEGACY_FILE);
+        fs::write(
+            &legacy,
+            r#"{"authToken":"t","appId":7,"domain":"old.test"}"#,
+        )
+        .unwrap();
+
+        let connection = &load_legacy(&legacy).unwrap()[0];
         assert_eq!(
-            fs::read_to_string(dir.path().join(".gitignore")).unwrap(),
-            "/vendor\n.envault.json\n"
+            (connection.server.as_str(), connection.environment.as_str()),
+            ("old.test", "7")
         );
+        assert_eq!(connection.filename(), ".env");
+    }
+
+    #[test]
+    fn unconnected_folders_find_nothing() {
+        let store = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        assert!(find_project(store.path(), folder.path()).unwrap().is_none());
     }
 }
