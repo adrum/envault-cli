@@ -18,11 +18,12 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { target: aarch64-apple-darwin, runner: macos-latest }
-          - { target: x86_64-apple-darwin, runner: macos-latest }
-          - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest, musl: true }
-          - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm, musl: true }
-          - { target: x86_64-pc-windows-msvc, runner: windows-latest, exe: .exe }
+          # Both macOS targets build on one runner: hosted macOS capacity is the
+          # scarcest, and an Apple silicon runner can build for Intel too.
+          - { targets: "aarch64-apple-darwin x86_64-apple-darwin", runner: macos-latest }
+          - { targets: x86_64-unknown-linux-musl, runner: ubuntu-latest, musl: true }
+          - { targets: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm, musl: true }
+          - { targets: x86_64-pc-windows-msvc, runner: windows-latest, exe: .exe }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -34,22 +35,21 @@ jobs:
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME doesn't match Cargo.toml version $version"; exit 1; }
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
 
       - if: matrix.musl
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - run: cargo build --release --locked --target ${{ matrix.target }}
-
-      - name: Package
+      - name: Build and package
         shell: bash
         run: |
           mkdir dist
-          cp "target/${{ matrix.target }}/release/envault${{ matrix.exe }}" "dist/envault-${{ matrix.target }}${{ matrix.exe }}"
-          cd dist
-          file="envault-${{ matrix.target }}${{ matrix.exe }}"
-          if command -v sha256sum >/dev/null; then sha256sum "$file" > "$file.sha256"; else shasum -a 256 "$file" > "$file.sha256"; fi
+          for target in ${{ matrix.targets }}; do
+            rustup target add "$target"
+            cargo build --release --locked --target "$target"
+            file="envault-$target${{ matrix.exe }}"
+            cp "target/$target/release/envault${{ matrix.exe }}" "dist/$file"
+            (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$file" > "$file.sha256"; else shasum -a 256 "$file" > "$file.sha256"; fi)
+          done
 
       - uses: actions/attest-build-provenance@v2
         with:
@@ -57,7 +57,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: envault-${{ matrix.target }}
+          name: envault-${{ strategy.job-index }}
           path: dist/*
 
   release:
