@@ -11,7 +11,7 @@ nav_order: 2
 envault login envault.example.com
 ```
 
-Signs you in to a server in your browser (OAuth). Approve the request in the browser and the CLI is signed in; SSO and passkeys work as they do on the website. One login covers every project on the computer. Logins refresh themselves and are stored in your [config folder](configuration.md).
+Signs you in to a server in your browser (OAuth). Without a server, it signs in to your current server again. Approve the request in the browser and the CLI is signed in; SSO and passkeys work as they do on the website. One login covers every project on the computer. Logins refresh themselves and are stored in your [config folder](configuration.md).
 
 Signing in over SSH or on a machine without a browser? Use `--no-browser` to print the link instead, and open it in a browser on the same computer.
 
@@ -23,6 +23,17 @@ envault link --app acme-storefront --env production
 ```
 
 Connects the current folder to an app and environment, then syncs the `.env` file. Without flags it lists the apps and environments you can see and asks; `--app` takes an id, slug or name and `--env` a slug or name. If you're signed in to more than one server, add `--server`. Commands find the project from any subfolder.
+
+### Several servers
+
+You can be logged in to several Envault servers at once, like kubectl contexts. Each project remembers the server it's linked to, so `pull` and `run` always use the right one. The **current server** is the default for `login`, `link` and `logout` when you don't pass `--server`:
+
+```sh
+envault servers                  # list your logins; * marks the current one
+envault use envault.example.com  # make it the current server
+```
+
+Logging in to a server makes it current. `ENVAULT_SERVER` overrides the current server for one command or script.
 
 ### Logout
 

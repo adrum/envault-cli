@@ -7,7 +7,7 @@ nav_order: 4
 
 ### Automatic update notices
 
-At most once a day, the CLI checks GitHub Releases in the background and, if a newer version exists, prints a one-line notice the next time you run it. The check never slows a command down or makes it fail. It's off in CI (when `CI` is set), when output isn't a terminal, and when `ENVAULT_NO_UPDATE_CHECK` is set.
+At most once a day, the CLI checks GitHub Releases in the background while a command runs. When a newer version exists, it says so at the end of the command's output (even after an error), along with how to update. The check never makes a command fail, and only waits briefly the very first time, when there's no earlier result. It's off in CI (when `CI` is set), when output isn't a terminal, and when `ENVAULT_NO_UPDATE_CHECK` is set.
 
 ### Updating
 

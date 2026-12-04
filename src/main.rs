@@ -41,11 +41,18 @@ struct Cli {
 enum Command {
     /// Sign in to an Envault server in your browser.
     Login {
-        /// The Envault server, e.g. envault.example.com
-        server: String,
+        /// The Envault server, e.g. envault.example.com (defaults to your current server)
+        server: Option<String>,
         /// Print the sign-in link instead of opening a browser
         #[arg(long)]
         no_browser: bool,
+    },
+    /// List the servers you're logged in to; the current one is marked.
+    Servers,
+    /// Make a server the default for login, link and logout.
+    Use {
+        /// The server, e.g. envault.example.com
+        server: String,
     },
     /// Forget your login to a server.
     Logout {
@@ -124,27 +131,25 @@ struct Target {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let checker = match cli.command {
+    let check = match cli.command {
         Some(Command::SelfUpdate) => None,
-        _ => update::notify_and_refresh(),
+        _ => update::start_check(),
     };
 
-    let result = run(cli);
-
-    // Give a background update check a moment to save, without delaying exit.
-    if let Some(handle) = checker {
-        if handle.is_finished() {
-            let _ = handle.join();
-        }
-    }
-
-    match result {
+    let code = match run(cli) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("\x1b[31mError:\x1b[0m {error:#}");
             ExitCode::FAILURE
         }
+    };
+
+    // After the command's own output, so the notice is the last thing you see.
+    if let Some(check) = check {
+        update::finish_check(check);
     }
+
+    code
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
@@ -153,7 +158,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let store = config::store_dir()?;
 
     match cli.command {
-        Some(Command::Login { server, no_browser }) => login(&store, &server, !no_browser),
+        Some(Command::Login { server, no_browser }) => {
+            let server = login_server(&store, server)?;
+            login(&store, &server, !no_browser)
+        }
+        Some(Command::Servers) => list_servers(&store),
+        Some(Command::Use { server }) => use_server(&store, &server),
         Some(Command::Logout { server }) => logout(&store, server.as_deref()),
         Some(Command::Link {
             server,
@@ -180,50 +190,154 @@ fn run(cli: Cli) -> Result<ExitCode> {
         None => match cli.legacy.as_slice() {
             [] => pull(&store, &dir, &Target::default(), &cli.sync),
             [server, app, token] => setup(&store, &dir, server, app, token, &cli.sync),
-            _ => bail!(
-                "expected `envault` on its own to pull, or `envault <server> <app> <token>` to set up"
-            ),
+            [word] | [word, _] => {
+                bail!("unknown command `{word}`. Run `envault --help` to see the commands.")
+            }
+            _ => bail!("unexpected arguments. Run `envault --help` to see the commands."),
         },
     }
+}
+
+const SETTINGS_FILE: &str = "settings.json";
+
+/// CLI-wide settings kept next to your logins.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Settings {
+    /// The current server (base URL), like a kubectl context: the default for
+    /// login, link and logout when --server isn't given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    current_server: Option<String>,
+}
+
+fn current_server(store: &Path) -> Result<Option<String>> {
+    Ok(config::read_private::<Settings>(store, SETTINGS_FILE)?.current_server)
+}
+
+fn set_current_server(store: &Path, server: Option<String>) -> Result<()> {
+    let mut settings: Settings = config::read_private(store, SETTINGS_FILE)?;
+    settings.current_server = server;
+    config::write_private(store, SETTINGS_FILE, &settings)
 }
 
 fn login(store: &Path, server: &str, open_browser: bool) -> Result<ExitCode> {
     auth::login(store, server, open_browser)?;
     let user = api::user(store, server)?;
-    println!(
-        "Logged in to {} as {} ({}).",
-        api::base_url(server),
-        user.name,
-        user.email
-    );
+    let base = api::base_url(server);
+    println!("Logged in to {base} as {} ({}).", user.name, user.email);
+
+    let current = current_server(store)?;
+    if current.as_deref() != Some(base.as_str()) {
+        set_current_server(store, Some(base.clone()))?;
+        if current.is_some() {
+            println!("{base} is now your current server.");
+        }
+    }
     println!("Run `envault link` in a project to connect it to an app.");
     Ok(ExitCode::SUCCESS)
 }
 
-/// The server to use when one wasn't named: your only login.
-fn default_server(store: &Path, server: Option<&str>) -> Result<String> {
-    if let Some(server) = server {
-        return Ok(server.to_string());
+/// The server for `envault login` when none was named: ENVAULT_SERVER, your
+/// current server, or your only login; otherwise ask.
+fn login_server(store: &Path, server: Option<String>) -> Result<String> {
+    if let Some(server) = server.or_else(|| {
+        std::env::var("ENVAULT_SERVER")
+            .ok()
+            .filter(|s| !s.is_empty())
+    }) {
+        return Ok(server);
     }
-    match auth::servers(store)?.as_slice() {
+    if let Some(current) = current_server(store)? {
+        return Ok(current);
+    }
+    let known = auth::servers(store)?;
+    if let [only] = known.as_slice() {
+        return Ok(only.clone());
+    }
+    if !io::stdin().is_terminal() {
+        bail!(
+            "which server? Run `envault login <server>`, e.g. `envault login envault.example.com`."
+        );
+    }
+    if !known.is_empty() {
+        println!("You're logged in to: {}", known.join(", "));
+    }
+    loop {
+        print!("Envault server (e.g. envault.example.com): ");
+        io::stdout().flush()?;
+        let mut answer = String::new();
+        io::stdin().lock().read_line(&mut answer)?;
+        let answer = answer.trim();
+        if !answer.is_empty() {
+            return Ok(answer.to_string());
+        }
+    }
+}
+
+/// The server to use when one wasn't named: ENVAULT_SERVER, then your current
+/// server, then your only login.
+fn default_server(store: &Path, server: Option<&str>) -> Result<String> {
+    if let Some(server) = server.map(str::to_string).or_else(|| {
+        std::env::var("ENVAULT_SERVER")
+            .ok()
+            .filter(|s| !s.is_empty())
+    }) {
+        return Ok(server);
+    }
+    let logins = auth::servers(store)?;
+    if let Some(current) = current_server(store)?.filter(|c| logins.contains(c)) {
+        return Ok(current);
+    }
+    match logins.as_slice() {
         [] => bail!("you're not logged in. Run `envault login <server>` first."),
         [only] => Ok(only.clone()),
         several => bail!(
-            "you're logged in to several servers ({}); choose one with --server.",
+            "you're logged in to several servers ({}); pick one with `envault use <server>` or --server.",
             several.join(", ")
         ),
     }
 }
 
+fn list_servers(store: &Path) -> Result<ExitCode> {
+    let logins = auth::servers(store)?;
+    if logins.is_empty() {
+        println!("You're not logged in to any servers. Run `envault login <server>`.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let current = current_server(store)?;
+    for server in logins {
+        let marker = if current.as_deref() == Some(server.as_str()) {
+            "*"
+        } else {
+            " "
+        };
+        println!("{marker} {server}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn use_server(store: &Path, server: &str) -> Result<ExitCode> {
+    let base = api::base_url(server);
+    if !auth::servers(store)?.contains(&base) {
+        bail!("you're not logged in to {base}. Run `envault login {server}` first.");
+    }
+    set_current_server(store, Some(base.clone()))?;
+    println!("Now using {base}.");
+    Ok(ExitCode::SUCCESS)
+}
+
 fn logout(store: &Path, server: Option<&str>) -> Result<ExitCode> {
     let server = default_server(store, server)?;
+    let base = api::base_url(&server);
     if auth::logout(store, &server)? {
-        println!("Logged out of {}.", api::base_url(&server));
+        if current_server(store)?.as_deref() == Some(base.as_str()) {
+            set_current_server(store, None)?;
+        }
+        println!("Logged out of {base}.");
         println!(
             "To revoke the login on the server too, remove it under Settings → MCP in Envault."
         );
     } else {
-        println!("You weren't logged in to {}.", api::base_url(&server));
+        println!("You weren't logged in to {base}.");
     }
     Ok(ExitCode::SUCCESS)
 }

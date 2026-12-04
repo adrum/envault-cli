@@ -7,10 +7,11 @@ nav_order: 3
 
 ### Where logins and connections are stored
 
-The CLI keeps two files in one folder outside your projects:
+The CLI keeps its files in one folder outside your projects:
 
 - `credentials.json`: your `envault login` for each server;
-- `projects.json`: which app and environment each project folder is linked to.
+- `projects.json`: which app and environment each project folder is linked to;
+- `settings.json`: your current server.
 
 | System | Folder |
 |---|---|
@@ -32,6 +33,7 @@ Older projects keep their connection in a `.envault.json` file in the project fo
 | Variable | Effect |
 |---|---|
 | `ENVAULT_ENV` | Default environment for `pull` and `run`, like `--env`. |
+| `ENVAULT_SERVER` | Server for `login`, `link` and `logout` instead of the current one. |
 | `ENVAULT_CONFIG_DIR` | Where connections are stored, instead of the default above. |
 | `ENVAULT_NO_UPDATE_CHECK` | Turns off the daily update check. |
 | `ENVAULT_INSTALL_DIR` | Where `install.sh` installs the binary (default `~/.local/bin`). |

@@ -77,7 +77,9 @@ fn parse_tag(tag: &str) -> Result<Version> {
 }
 
 fn state_path() -> Option<PathBuf> {
-    dirs::cache_dir().map(|dir| dir.join("envault").join("update-check.json"))
+    crate::config::store_dir()
+        .ok()
+        .map(|dir| dir.join("update-check.json"))
 }
 
 fn now() -> u64 {
@@ -92,10 +94,20 @@ fn update_checks_disabled() -> bool {
         || !std::io::stderr().is_terminal()
 }
 
-/// Prints a one-line notice when an earlier check found a newer release, and
-/// refreshes that check in the background when it's over a day old. Never
-/// slows a command down or fails it.
-pub fn notify_and_refresh() -> Option<thread::JoinHandle<()>> {
+/// How long the end of a command waits for a first-ever check to answer.
+const FIRST_CHECK_WAIT: Duration = Duration::from_millis(1500);
+
+/// An update check started when a command begins and reported when it ends.
+pub struct Check {
+    cached: Option<String>,
+    refresh: Option<thread::JoinHandle<Option<String>>>,
+}
+
+/// Starts checking for a newer release: reads the last result and, when it's
+/// over a day old (or there isn't one), asks GitHub in the background.
+/// Returns None when checks are off (CI, ENVAULT_NO_UPDATE_CHECK, or output
+/// that isn't a terminal).
+pub fn start_check() -> Option<Check> {
     if update_checks_disabled() {
         return None;
     }
@@ -105,31 +117,61 @@ pub fn notify_and_refresh() -> Option<thread::JoinHandle<()>> {
         .and_then(|raw| serde_json::from_slice(&raw).ok())
         .unwrap_or_default();
 
-    if let Some(latest) = state.latest.as_deref().and_then(|tag| parse_tag(tag).ok()) {
-        if latest > current() {
-            eprintln!(
-                "\x1b[33mEnvault CLI {latest} is available (you have {}). Run `envault self-update`.\x1b[0m",
-                current()
-            );
-        }
-    }
-
-    if now().saturating_sub(state.checked_at) < CHECK_EVERY.as_secs() {
-        return None;
-    }
-
-    Some(thread::spawn(move || {
-        if let Ok(release) = latest_release() {
+    let refresh = (now().saturating_sub(state.checked_at) >= CHECK_EVERY.as_secs()).then(|| {
+        thread::spawn(move || {
+            let release = latest_release().ok()?;
             let state = CheckState {
                 checked_at: now(),
-                latest: Some(release.tag_name),
+                latest: Some(release.tag_name.clone()),
             };
             if let Some(parent) = path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
             let _ = fs::write(&path, serde_json::to_vec(&state).unwrap_or_default());
+            Some(release.tag_name)
+        })
+    });
+
+    Some(Check {
+        cached: state.latest,
+        refresh,
+    })
+}
+
+/// Ends a check: prints a notice after the command's output when a newer
+/// release exists. Uses a fresh answer if one arrived, waiting briefly only
+/// when there's no earlier result to fall back on. Never fails a command.
+pub fn finish_check(check: Check) {
+    let Check { cached, refresh } = check;
+
+    let fresh = refresh.and_then(|handle| {
+        if cached.is_none() {
+            let deadline = std::time::Instant::now() + FIRST_CHECK_WAIT;
+            while !handle.is_finished() && std::time::Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(25));
+            }
         }
-    }))
+        if handle.is_finished() {
+            handle.join().ok().flatten()
+        } else {
+            None
+        }
+    });
+
+    if let Some(notice) = fresh.or(cached).as_deref().and_then(notice_for) {
+        eprintln!("\n{notice}");
+    }
+}
+
+/// The notice for a release tag, when it's newer than this build.
+fn notice_for(tag: &str) -> Option<String> {
+    let latest = parse_tag(tag).ok()?;
+    (latest > current()).then(|| {
+        format!(
+            "\x1b[33mA new version of the Envault CLI is available: {} → {latest}\x1b[0m\nRun \x1b[1menvault self-update\x1b[0m to update.",
+            current()
+        )
+    })
 }
 
 /// Replaces this binary with the latest release, after checking the
@@ -225,6 +267,15 @@ mod tests {
         assert_eq!(parse_tag("v1.2.3").unwrap(), Version::new(1, 2, 3));
         assert_eq!(parse_tag("0.4.0").unwrap(), Version::new(0, 4, 0));
         assert!(parse_tag("latest").is_err());
+    }
+
+    #[test]
+    fn notices_only_mention_newer_releases() {
+        let newer = format!("v{}.0.0", current().major + 1);
+        assert!(notice_for(&newer).unwrap().contains("envault self-update"));
+        assert!(notice_for(&format!("v{}", current())).is_none());
+        assert!(notice_for("v0.0.1").is_none());
+        assert!(notice_for("nonsense").is_none());
     }
 
     #[test]
