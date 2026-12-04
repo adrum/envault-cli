@@ -73,6 +73,31 @@ fn random_token(bytes: usize) -> Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(buf))
 }
 
+/// Explains why the server refused to register the CLI, using the OAuth error
+/// it returned when there is one.
+fn registration_error(status: reqwest::StatusCode, body: &str) -> String {
+    #[derive(Deserialize)]
+    struct OauthError {
+        error: String,
+        error_description: Option<String>,
+    }
+
+    match serde_json::from_str::<OauthError>(body) {
+        Ok(e) if e.error == "invalid_redirect_uri" => "the server doesn't allow the CLI's sign-in \
+             redirect (http://127.0.0.1). Ask its admin to add http://127.0.0.1 to \
+             MCP_REDIRECT_DOMAINS, or unset it to use the defaults."
+            .into(),
+        Ok(e) => format!(
+            "the server refused to register the CLI for sign-in: {}",
+            e.error_description.unwrap_or(e.error)
+        ),
+        Err(_) if status == reqwest::StatusCode::NOT_FOUND => {
+            "this server doesn't support `envault login` yet; it needs Envault 3.10 or later".into()
+        }
+        Err(_) => format!("the server refused to register the CLI for sign-in ({status})"),
+    }
+}
+
 fn load(store: &Path) -> Result<Credentials> {
     config::read_private(store, CREDENTIALS_FILE)
 }
@@ -93,7 +118,7 @@ pub fn login(store: &Path, server: &str, open_in_browser: bool) -> Result<()> {
     );
 
     let host = gethostname::gethostname().to_string_lossy().into_owned();
-    let registration: Registration = http()?
+    let response = http()?
         .post(format!("{base}/oauth/register"))
         .json(&serde_json::json!({
             "client_name": format!("Envault CLI on {host}"),
@@ -103,10 +128,14 @@ pub fn login(store: &Path, server: &str, open_in_browser: bool) -> Result<()> {
             "token_endpoint_auth_method": "none",
         }))
         .send()
-        .with_context(|| format!("couldn't reach {base}"))?
-        .error_for_status()
-        .context("the server refused to register the CLI for sign-in (it may be an older Envault)")?
-        .json()?;
+        .with_context(|| format!("couldn't reach {base}"))?;
+    if !response.status().is_success() {
+        bail!(
+            "{}",
+            registration_error(response.status(), &response.text().unwrap_or_default())
+        );
+    }
+    let registration: Registration = response.json()?;
 
     let verifier = random_token(48)?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
@@ -384,5 +413,24 @@ mod tests {
         });
 
         assert!(wait_for_code(&listener, "s1").is_err());
+    }
+}
+
+#[cfg(test)]
+mod registration_error_tests {
+    use super::registration_error;
+    use reqwest::StatusCode;
+
+    #[test]
+    fn explains_a_refused_redirect() {
+        let body = r#"{"error":"invalid_redirect_uri","error_description":"redirect_uris.0 is not a permitted redirect domain."}"#;
+        assert!(registration_error(StatusCode::BAD_REQUEST, body).contains("MCP_REDIRECT_DOMAINS"));
+    }
+
+    #[test]
+    fn passes_through_other_oauth_errors_and_spots_old_servers() {
+        let body = r#"{"error":"invalid_client_metadata","error_description":"nope"}"#;
+        assert!(registration_error(StatusCode::BAD_REQUEST, body).ends_with("nope"));
+        assert!(registration_error(StatusCode::NOT_FOUND, "<html>").contains("3.10"));
     }
 }
