@@ -107,9 +107,153 @@ pub fn servers(store: &Path) -> Result<Vec<String>> {
     Ok(load(store)?.servers.into_keys().collect())
 }
 
-/// Signs in to `server` in the browser and stores the login.
+#[derive(Deserialize)]
+struct SignInInfo {
+    client_id: String,
+    device_authorization_endpoint: String,
+    token_endpoint: String,
+}
+
+#[derive(Deserialize)]
+struct DeviceAuthorization {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    verification_uri_complete: Option<String>,
+    expires_in: u64,
+    interval: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct OauthErrorBody {
+    error: String,
+    error_description: Option<String>,
+}
+
+/// Signs in to `server` and stores the login. Servers that support it (3.11
+/// and later) use the device flow: the CLI shows a code, you approve it in any
+/// browser, and the CLI polls until you do. Older servers fall back to a
+/// browser sign-in that redirects back to a local port.
 pub fn login(store: &Path, server: &str, open_in_browser: bool) -> Result<()> {
     let base = api::base_url(server);
+    let response = http()?
+        .get(format!("{base}/api/v2/cli"))
+        .header("Accept", "application/json")
+        .send()
+        .with_context(|| format!("couldn't reach {base}"))?;
+
+    let login = if response.status().is_success() {
+        let info: SignInInfo = response
+            .json()
+            .context("the server's sign-in details weren't understood")?;
+        device_login(&base, &info, open_in_browser)?
+    } else {
+        loopback_login(&base, open_in_browser)?
+    };
+
+    let mut credentials = load(store)?;
+    credentials.servers.insert(base, login);
+    config::write_private(store, CREDENTIALS_FILE, &credentials)
+}
+
+/// Formats a device code for reading aloud and typing: `WDJBMJHT` becomes
+/// `WDJB-MJHT`. Codes that already have a separator are left alone.
+fn display_user_code(code: &str) -> String {
+    if code.len() == 8 && code.is_ascii() && !code.contains('-') {
+        format!("{}-{}", &code[..4], &code[4..])
+    } else {
+        code.to_string()
+    }
+}
+
+fn device_login(base: &str, info: &SignInInfo, open_in_browser: bool) -> Result<Login> {
+    let client = http()?;
+    let device: DeviceAuthorization = client
+        .post(&info.device_authorization_endpoint)
+        .form(&[("client_id", info.client_id.as_str()), ("scope", SCOPE)])
+        .send()
+        .with_context(|| format!("couldn't reach {base}"))?
+        .error_for_status()
+        .context("the server refused to start a sign-in")?
+        .json()?;
+
+    let code = display_user_code(&device.user_code);
+    println!("To sign in, open {}", device.verification_uri);
+    println!("and enter this code:\n\n    {code}\n");
+    if open_in_browser {
+        if let Some(link) = &device.verification_uri_complete {
+            open_browser(link);
+            println!("(Opening your browser; check the code there matches.)");
+        }
+    }
+    println!("Waiting for you to approve…");
+
+    let mut interval = Duration::from_secs(device.interval.unwrap_or(5).max(1));
+    let deadline = Instant::now() + Duration::from_secs(device.expires_in);
+
+    loop {
+        std::thread::sleep(interval);
+        if Instant::now() > deadline {
+            bail!("the code expired before it was approved. Run `envault login` again.");
+        }
+
+        let response = client
+            .post(&info.token_endpoint)
+            .form(&[
+                ("grant_type", DEVICE_GRANT),
+                ("client_id", info.client_id.as_str()),
+                ("device_code", device.device_code.as_str()),
+            ])
+            .send()
+            .with_context(|| format!("couldn't reach {base}"))?;
+
+        if response.status().is_success() {
+            let tokens: TokenResponse = response.json()?;
+            return Ok(login_from(info.client_id.clone(), tokens));
+        }
+
+        let status = response.status();
+        let error: OauthErrorBody = response
+            .json()
+            .with_context(|| format!("the server answered the sign-in with {status}"))?;
+        match poll_outcome(&error.error) {
+            PollOutcome::Wait => {}
+            PollOutcome::SlowDown => interval += Duration::from_secs(5),
+            PollOutcome::Fail(message) => bail!("{message}"),
+            PollOutcome::Unknown => bail!(
+                "sign-in didn't complete: {}",
+                error.error_description.unwrap_or(error.error)
+            ),
+        }
+    }
+}
+
+const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
+#[derive(Debug, PartialEq)]
+enum PollOutcome {
+    Wait,
+    SlowDown,
+    Fail(&'static str),
+    Unknown,
+}
+
+/// What to do with an error from polling the token endpoint (RFC 8628 §3.5).
+fn poll_outcome(error: &str) -> PollOutcome {
+    match error {
+        "authorization_pending" => PollOutcome::Wait,
+        "slow_down" => PollOutcome::SlowDown,
+        "access_denied" => PollOutcome::Fail("sign-in was cancelled in the browser."),
+        "expired_token" => {
+            PollOutcome::Fail("the code expired before it was approved. Run `envault login` again.")
+        }
+        _ => PollOutcome::Unknown,
+    }
+}
+
+/// Signs in through the browser with a redirect back to a local port, for
+/// servers older than 3.11.
+fn loopback_login(base: &str, open_in_browser: bool) -> Result<Login> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .context("couldn't open a local port for the sign-in callback")?;
     let redirect_uri = format!(
@@ -178,11 +322,7 @@ pub fn login(store: &Path, server: &str, open_in_browser: bool) -> Result<()> {
         .context("the server refused the sign-in code")?
         .json()?;
 
-    let mut credentials = load(store)?;
-    credentials
-        .servers
-        .insert(base, login_from(registration.client_id, tokens));
-    config::write_private(store, CREDENTIALS_FILE, &credentials)
+    Ok(login_from(registration.client_id, tokens))
 }
 
 /// Forgets the login for `server`. Returns whether there was one.
@@ -418,8 +558,30 @@ mod tests {
 
 #[cfg(test)]
 mod registration_error_tests {
-    use super::registration_error;
+    use super::{PollOutcome, display_user_code, poll_outcome, registration_error};
     use reqwest::StatusCode;
+
+    #[test]
+    fn formats_device_codes_for_typing() {
+        assert_eq!(display_user_code("WDJBMJHT"), "WDJB-MJHT");
+        assert_eq!(display_user_code("WDJB-MJHT"), "WDJB-MJHT");
+        assert_eq!(display_user_code("ABC123"), "ABC123");
+    }
+
+    #[test]
+    fn follows_the_device_flow_polling_rules() {
+        assert_eq!(poll_outcome("authorization_pending"), PollOutcome::Wait);
+        assert_eq!(poll_outcome("slow_down"), PollOutcome::SlowDown);
+        assert!(matches!(
+            poll_outcome("access_denied"),
+            PollOutcome::Fail(_)
+        ));
+        assert!(matches!(
+            poll_outcome("expired_token"),
+            PollOutcome::Fail(_)
+        ));
+        assert_eq!(poll_outcome("invalid_client"), PollOutcome::Unknown);
+    }
 
     #[test]
     fn explains_a_refused_redirect() {

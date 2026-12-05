@@ -39,11 +39,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Sign in to an Envault server in your browser.
+    /// Sign in to an Envault server by approving a code in your browser.
     Login {
         /// The Envault server, e.g. envault.example.com (defaults to your current server)
         server: Option<String>,
-        /// Print the sign-in link instead of opening a browser
+        /// Don't open a browser; approve the code from any device instead
         #[arg(long)]
         no_browser: bool,
     },
