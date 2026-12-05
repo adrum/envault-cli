@@ -11,9 +11,18 @@ nav_order: 2
 envault login envault.example.com
 ```
 
-Signs you in to a server in your browser (OAuth). Without a server, it signs in to your current server again. Approve the request in the browser and the CLI is signed in; SSO and passkeys work as they do on the website. One login covers every project on the computer. Logins refresh themselves and are stored in your [config folder](configuration.md).
+Signs you in to a server (OAuth device flow). Without a server, it signs in to your current server again. The CLI shows a short code and opens your browser; check the code matches, approve it, and the CLI is signed in. SSO and passkeys work as they do on the website. One login covers every project on the computer. Logins refresh themselves and are stored in your [config folder](configuration.md).
 
-Signing in over SSH or on a machine without a browser? Use `--no-browser` to print the link instead, and open it in a browser on the same computer.
+```
+To sign in, open https://envault.example.com/oauth/device
+and enter this code:
+
+    WDJB-MJHT
+```
+
+Signing in over SSH or on a machine without a browser? Use `--no-browser`, then open the link on any device, such as your phone, and enter the code.
+
+Servers older than Envault 3.11 don't offer the device flow. With those, the CLI signs in through a browser on the same computer instead, which needs `http://127.0.0.1` in the server's `MCP_REDIRECT_DOMAINS`.
 
 ### Link
 

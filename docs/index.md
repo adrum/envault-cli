@@ -20,7 +20,7 @@ The script picks the build for your machine, checks its SHA-256 and installs it 
 
 ### Quick start
 
-1. Sign in once on this computer. Your browser opens to approve it:
+1. Sign in once on this computer. It shows a code; approve it in the browser that opens:
 
    ```sh
    envault login envault.example.com
