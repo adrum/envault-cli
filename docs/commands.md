@@ -86,6 +86,12 @@ envault run -- php artisan migrate
 envault run --env staging -- npm run build
 ```
 
+It also works in a folder that isn't linked: pass `--app` and `--env` and it reads that environment with your login, without linking or syncing anything.
+
+```sh
+envault run --app billing --env production -- php artisan about
+```
+
 ## Managing environments and variables
 
 These commands look at and change apps on the server. They're built for scripts and AI agents as much as people:
@@ -121,7 +127,17 @@ envault set STRIPE_SECRET --app billing --env staging            # prompts witho
 printf '%s' "$VALUE" | envault set STRIPE_SECRET --app billing --env staging
 ```
 
-Saves one value. The environment must already have the key; add `--create` to add it. Saving a value clears the variable's rotation flag.
+Saves one value. The environment must already have the key; add `--create` to add it, and the CLI warns if the new name looks like a typo of an existing key. Saving a value clears the variable's rotation flag.
+
+### Test
+
+```sh
+printf '%s' "$EXPECTED" | envault test STRIPE_SECRET --app billing --env production
+```
+
+Checks whether a variable holds an expected value without showing it. The expected value is read from stdin or a hidden prompt, like `set`; only its SHA-256 leaves your computer, and the server compares it in constant time. It prints `match`, `no match`, `missing` or `empty` and exits 0, 1, 2 (missing or empty) or 3 (an error), so scripts and agents can confirm a value they set.
+
+Testing needs the same permission as changing the variable. Each key can be tested 5 times a minute and 100 times a day, and every test appears in the app's activity log (without the value).
 
 ### Generate
 
