@@ -351,6 +351,30 @@ fn read_value(key: &str) -> Result<String> {
 pub fn set(store: &Path, dir: &Path, scope: &Scope, key: &str, create: bool) -> Result<ExitCode> {
     let target = resolve(store, dir, scope)?;
     let path = format!("{}/variables/{}", target.env_path()?, api::segment(key));
+
+    if create {
+        let listing = api::request_v2(
+            store,
+            &target.server,
+            Method::GET,
+            &format!("{}/keys", target.env_path()?),
+            None,
+        )?;
+        let keys: Vec<&str> = listing["variables"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|v| str_of(v, "key"))
+            .collect();
+        let similar = similar_keys(key, keys.iter().copied());
+        if !similar.is_empty() && !keys.contains(&key) {
+            eprintln!(
+                "Note: {key} is new, but looks like {}. Check the name if you meant to update that.",
+                similar.join(" or ")
+            );
+        }
+    }
+
     let value = read_value(key)?;
     let answer = api::request_v2(
         store,
@@ -369,6 +393,36 @@ pub fn set(store: &Path, dir: &Path, scope: &Scope, key: &str, create: bool) -> 
     };
     println!("{verb} {key} in {} ({}).", target.app()?, target.env()?);
     Ok(ExitCode::SUCCESS)
+}
+
+/// Edit distance between two keys, ignoring case, for the typo warning.
+fn distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.to_ascii_uppercase().chars().collect();
+    let b: Vec<char> = b.to_ascii_uppercase().chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut current = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            current.push(
+                (previous[j] + cost)
+                    .min(previous[j + 1] + 1)
+                    .min(current[j] + 1),
+            );
+        }
+        previous = current;
+    }
+    previous[b.len()]
+}
+
+/// Existing keys a new key looks like a typo of: the same letters in another
+/// case, or one or two edits away for keys long enough to tell apart.
+fn similar_keys<'a>(new: &str, existing: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    existing
+        .into_iter()
+        .filter(|key| *key != new)
+        .filter(|key| key.eq_ignore_ascii_case(new) || (new.len() >= 6 && distance(key, new) <= 2))
+        .collect()
 }
 
 /// `envault generate KEY...`: the server generates and saves new values; they
@@ -557,4 +611,26 @@ pub fn push(store: &Path, dir: &Path, scope: &Scope, file: &Path, force: bool) -
         strings(&answer, "created").len()
     );
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spots_keys_that_look_like_typos() {
+        let existing = ["DB_PASSWORD", "APP_KEY", "MIDSCALE_DEVICE_REGISTRATION"];
+        assert_eq!(similar_keys("DB_PASWORD", existing), ["DB_PASSWORD"]);
+        assert_eq!(similar_keys("db_password", existing), ["DB_PASSWORD"]);
+        assert_eq!(
+            similar_keys("MIDSCALE_DEVICE_REGISTRATON", existing),
+            ["MIDSCALE_DEVICE_REGISTRATION"]
+        );
+        assert_eq!(similar_keys("APP_KEX", existing), ["APP_KEY"]);
+        assert!(
+            similar_keys("KEX", ["KEY"]).is_empty(),
+            "very short keys only match in another case"
+        );
+        assert!(similar_keys("STRIPE_SECRET", existing).is_empty());
+    }
 }
