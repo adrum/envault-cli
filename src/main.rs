@@ -5,6 +5,7 @@ mod api;
 mod auth;
 mod config;
 mod envfile;
+mod manage;
 mod update;
 
 use std::{
@@ -22,7 +23,7 @@ use clap::{Args, Parser, Subcommand};
 #[command(
     name = "envault",
     version,
-    about = "Sync your .env file with Envault.",
+    about = "Sync .env files with Envault, and manage apps' environments and variables without seeing their values.",
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
@@ -99,8 +100,88 @@ enum Command {
         #[command(flatten)]
         sync: SyncFlags,
     },
+    /// List the apps you can see and their environments.
+    Apps {
+        #[command(flatten)]
+        scope: manage::Scope,
+    },
+    /// List an app's environments, or create one with `envs create`.
+    Envs {
+        #[command(subcommand)]
+        action: Option<EnvsAction>,
+        #[command(flatten)]
+        scope: manage::Scope,
+    },
+    /// List an environment's variables: keys only, never values.
+    Vars {
+        #[command(flatten)]
+        scope: manage::Scope,
+    },
+    /// Save one variable's value, read from stdin or a hidden prompt (never an argument).
+    Set {
+        /// The variable, e.g. STRIPE_SECRET
+        key: String,
+        /// Add the variable if the environment doesn't have it yet
+        #[arg(long)]
+        create: bool,
+        #[command(flatten)]
+        scope: manage::Scope,
+    },
+    /// Have Envault generate and save new values (APP_KEY, passwords, key pairs) without showing them.
+    Generate {
+        /// The variables, e.g. APP_KEY JWT_SECRET
+        #[arg(required = true)]
+        keys: Vec<String>,
+        /// Add variables the environment doesn't have yet
+        #[arg(long)]
+        create: bool,
+        #[command(flatten)]
+        scope: manage::Scope,
+    },
+    /// Add the keys an environment is missing from a template such as .env.example.
+    Import {
+        /// The template file
+        #[arg(default_value = ".env.example")]
+        file: PathBuf,
+        /// Have Envault generate values for keys it can (APP_KEY, passwords, key pairs)
+        #[arg(long)]
+        generate: bool,
+        #[command(flatten)]
+        scope: manage::Scope,
+    },
+    /// Send changed and new keys from a .env to a local development environment.
+    Push {
+        /// The .env file to send
+        #[arg(long, default_value = ".env")]
+        file: PathBuf,
+        /// Don't ask before pushing
+        #[arg(long)]
+        force: bool,
+        #[command(flatten)]
+        scope: manage::Scope,
+    },
     /// Update the Envault CLI to the latest release.
     SelfUpdate,
+}
+
+#[derive(Subcommand)]
+enum EnvsAction {
+    /// Add an environment to an app. It starts empty.
+    Create {
+        /// The environment type, e.g. Staging (see `envault envs types`)
+        #[arg(long = "type")]
+        kind: String,
+        /// A label, for types that allow more than one per app
+        #[arg(long)]
+        label: Option<String>,
+        #[command(flatten)]
+        scope: manage::Scope,
+    },
+    /// List the environment types an environment can be created with.
+    Types {
+        #[command(flatten)]
+        scope: manage::Scope,
+    },
 }
 
 #[derive(Args, Clone, Default)]
@@ -186,6 +267,31 @@ fn run(cli: Cli) -> Result<ExitCode> {
             token,
             sync,
         }) => setup(&store, &dir, &server, &app, &token, &sync),
+        Some(Command::Apps { scope }) => manage::apps(&store, &dir, &scope),
+        Some(Command::Envs { action, scope }) => match action {
+            None => manage::envs(&store, &dir, &scope),
+            Some(EnvsAction::Create { kind, label, scope }) => {
+                manage::env_create(&store, &dir, &scope, &kind, label.as_deref())
+            }
+            Some(EnvsAction::Types { scope }) => manage::env_types(&store, &dir, &scope),
+        },
+        Some(Command::Vars { scope }) => manage::vars(&store, &dir, &scope),
+        Some(Command::Set { key, create, scope }) => {
+            manage::set(&store, &dir, &scope, &key, create)
+        }
+        Some(Command::Generate {
+            keys,
+            create,
+            scope,
+        }) => manage::generate(&store, &dir, &scope, &keys, create),
+        Some(Command::Import {
+            file,
+            generate,
+            scope,
+        }) => manage::import(&store, &dir, &scope, &file, generate),
+        Some(Command::Push { file, force, scope }) => {
+            manage::push(&store, &dir, &scope, &file, force)
+        }
         Some(Command::SelfUpdate) => update::self_update().map(|()| ExitCode::SUCCESS),
         None => match cli.legacy.as_slice() {
             [] => pull(&store, &dir, &Target::default(), &cli.sync),
@@ -224,6 +330,13 @@ fn login(store: &Path, server: &str, open_browser: bool) -> Result<ExitCode> {
     let user = api::user(store, server)?;
     let base = api::base_url(server);
     println!("Logged in to {base} as {} ({}).", user.name, user.email);
+    if user.can_write {
+        println!("This login can make changes (envs create, set, generate, import, push).");
+    } else {
+        println!(
+            "This login can read only. To make changes, log in again and tick \"Also allow changes\"."
+        );
+    }
 
     let current = current_server(store)?;
     if current.as_deref() != Some(base.as_str()) {

@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 use crate::{api, config};
 
 const CREDENTIALS_FILE: &str = "credentials.json";
-const SCOPE: &str = "cli:read";
+/// Always asks for both; the person decides on the approval screen whether to
+/// allow changes, which is off by default.
+const SCOPE: &str = "cli:read cli:write";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Login {
@@ -268,8 +270,8 @@ fn refresh(base: &str, login: &Login) -> Result<Login> {
         .form(&[
             ("grant_type", "refresh_token"),
             ("client_id", login.client_id.as_str()),
+            // No scope: a refreshed token keeps what was approved.
             ("refresh_token", refresh_token),
-            ("scope", SCOPE),
         ])
         .send()?
         .error_for_status()?

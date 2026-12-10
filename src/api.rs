@@ -159,6 +159,9 @@ struct AppList {
 pub struct User {
     pub name: String,
     pub email: String,
+    /// Whether the login was approved with "Also allow changes".
+    #[serde(default)]
+    pub can_write: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -256,4 +259,75 @@ pub fn environment_values(
             encode(environment)
         ),
     )
+}
+
+/// Encodes an app, environment or key for a URL path segment.
+pub fn segment(s: &str) -> String {
+    s.replace('%', "%25")
+        .replace('/', "%2F")
+        .replace('?', "%3F")
+        .replace('#', "%23")
+        .replace(' ', "%20")
+}
+
+/// Sends a v2 request with your `envault login` for the server, refreshing
+/// the login once if the server rejects it, and returns the JSON answer.
+/// Errors carry the server's own message, and point to `envault login` when
+/// the login wasn't allowed to make changes.
+pub fn request_v2(
+    store: &std::path::Path,
+    server: &str,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<serde_json::Value> {
+    let url = format!("{}/api/v2/{path}", base_url(server));
+    let send = |token: &str| {
+        let mut request = client()?
+            .request(method.clone(), &url)
+            .bearer_auth(token)
+            .header("Accept", "application/json");
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        request
+            .send()
+            .with_context(|| format!("couldn't reach {}", base_url(server)))
+    };
+
+    let mut response = send(&crate::auth::access_token(store, server)?)?;
+    if response.status().as_u16() == 401 {
+        response = send(&crate::auth::force_refresh(store, server)?)?;
+    }
+
+    let status = response.status().as_u16();
+    let json: serde_json::Value = response.json().unwrap_or(serde_json::Value::Null);
+    if (200..300).contains(&status) {
+        return Ok(json);
+    }
+
+    let message = json
+        .get("message")
+        .and_then(|m| m.as_str())
+        .filter(|m| !m.is_empty())
+        .map(str::to_string);
+    match (status, message) {
+        (401, _) => bail!(
+            "your login to {} is no longer valid. Run `envault login {server}` again.",
+            base_url(server)
+        ),
+        (403, Some(m)) if m.contains("scope") => bail!(
+            "this login can only read. Run `envault login {server}` again and tick \"Also allow changes\" when you approve it."
+        ),
+        (403, Some(m)) if m != "This action is unauthorized." => bail!("{m}"),
+        (403, _) => bail!("your account isn't allowed to do that in this app."),
+        (404, Some(m))
+            if !m.contains("could not be found") && !m.starts_with("No query results") =>
+        {
+            bail!("{m}")
+        }
+        (404, _) => bail!("that app or environment doesn't exist, or you can't see it."),
+        (_, Some(m)) => bail!("{m}"),
+        (status, None) => bail!("the server answered {status}."),
+    }
 }
