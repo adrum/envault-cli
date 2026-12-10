@@ -18,9 +18,20 @@ use serde::{Deserialize, Serialize};
 use crate::{api, config};
 
 const CREDENTIALS_FILE: &str = "credentials.json";
-/// Always asks for both; the person decides on the approval screen whether to
-/// allow changes, which is off by default.
-const SCOPE: &str = "cli:read cli:write";
+/// Asks for every level the server knows; on the approval screen the person
+/// chooses read only (the default), propose changes (queued for approval) or
+/// make changes directly. Servers list their levels in `GET /api/v2/cli`;
+/// 3.11, which predates proposals, lists only cli:read but also knows
+/// cli:write, and refuses scopes it doesn't know.
+const FALLBACK_SCOPE: &str = "cli:read cli:write";
+
+/// The scopes to ask for, from what the server says it supports.
+fn requested_scope(advertised: Option<&str>) -> &str {
+    match advertised {
+        Some(scope) if scope.contains(' ') => scope,
+        _ => FALLBACK_SCOPE,
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Login {
@@ -72,6 +83,8 @@ struct SignInInfo {
     client_id: String,
     device_authorization_endpoint: String,
     token_endpoint: String,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -130,7 +143,10 @@ fn device_login(base: &str, info: &SignInInfo, open_in_browser: bool) -> Result<
     let client = http()?;
     let device: DeviceAuthorization = client
         .post(&info.device_authorization_endpoint)
-        .form(&[("client_id", info.client_id.as_str()), ("scope", SCOPE)])
+        .form(&[
+            ("client_id", info.client_id.as_str()),
+            ("scope", requested_scope(info.scope.as_deref())),
+        ])
         .send()
         .with_context(|| format!("couldn't reach {base}"))?
         .error_for_status()
@@ -330,7 +346,17 @@ mod tests {
 
 #[cfg(test)]
 mod device_flow_tests {
-    use super::{PollOutcome, display_user_code, poll_outcome};
+    use super::{PollOutcome, display_user_code, poll_outcome, requested_scope};
+
+    #[test]
+    fn asks_only_for_scopes_the_server_knows() {
+        assert_eq!(
+            requested_scope(Some("cli:read cli:propose cli:write")),
+            "cli:read cli:propose cli:write"
+        );
+        assert_eq!(requested_scope(Some("cli:read")), "cli:read cli:write");
+        assert_eq!(requested_scope(None), "cli:read cli:write");
+    }
 
     #[test]
     fn formats_device_codes_for_typing() {
