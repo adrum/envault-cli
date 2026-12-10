@@ -32,8 +32,9 @@ Older projects keep their connection in a `.envault.json` file in the project fo
 
 | Variable | Effect |
 |---|---|
-| `ENVAULT_ENV` | Default environment for `pull` and `run`, like `--env`. |
-| `ENVAULT_SERVER` | Server for `login`, `link` and `logout` instead of the current one. |
+| `ENVAULT_ENV` | Default environment, like `--env`. |
+| `ENVAULT_APP` | Default app for `envs`, `vars`, `set`, `generate`, `import` and `push`, like `--app`. |
+| `ENVAULT_SERVER` | Server to use instead of the current one, like `--server`. |
 | `ENVAULT_CONFIG_DIR` | Where connections are stored, instead of the default above. |
 | `ENVAULT_NO_UPDATE_CHECK` | Turns off the daily update check. |
 | `ENVAULT_INSTALL_DIR` | Where `install.sh` installs the binary (default `~/.local/bin`). |

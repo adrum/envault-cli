@@ -6,7 +6,7 @@ permalink: /
 
 # Envault CLI
 
-A single binary that keeps a project's `.env` file in step with [Envault](https://adrum.github.io/envault/), or runs a command with your variables without writing them to disk. It updates itself from GitHub Releases.
+A single binary that keeps a project's `.env` file in step with [Envault](https://adrum.github.io/envault/), or runs a command with your variables without writing them to disk. It can also set up environments and variables without ever printing a value, so scripts and AI agents can use it safely (see [managing environments and variables](commands.md#managing-environments-and-variables)). It updates itself from GitHub Releases.
 
 ### Install
 

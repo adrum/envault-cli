@@ -22,6 +22,8 @@ and enter this code:
 
 Signing in over SSH or on a machine without a browser? Use `--no-browser`, then open the link on any device, such as your phone, and enter the code.
 
+The approval screen has an **Also allow changes** box, off by default. Tick it only if this login needs the [commands that change things](#managing-environments-and-variables), and leave it off for logins AI agents use unless they need to set things up. To change your mind, run `envault login` again.
+
 `envault login` needs Envault 3.11 or later. With an older server, use [`envault setup`](#setup-tokens) instead.
 
 ### Link
@@ -83,6 +85,59 @@ Fetches the variables and starts the command with them set. Nothing is written t
 envault run -- php artisan migrate
 envault run --env staging -- npm run build
 ```
+
+## Managing environments and variables
+
+These commands look at and change apps on the server. They're built for scripts and AI agents as much as people:
+
+- **No values are printed.** `vars` lists keys only, `set` reads the value from stdin or a hidden prompt (never from the command line, where it would end up in shell history or an agent's transcript), and `generate` has Envault create values it never sends back.
+- **No linked folder needed.** Say what to act on with `--server`, `--app` and `--env`, or `ENVAULT_SERVER`, `ENVAULT_APP` and `ENVAULT_ENV`. In a linked folder they default to its link.
+- **`--json`** prints the server's answer for scripts. It never includes values.
+- **Permissions apply.** Changes need a login approved with **Also allow changes**, and you can only change what you could change in the web app.
+
+### Looking around
+
+```sh
+envault apps                                   # apps you can see, with their environments
+envault envs --app billing                     # one app's environments and their types
+envault envs types                             # types you can create environments with
+envault vars --app billing --env staging       # keys, and which are empty, need rotation or can be generated
+```
+
+### Setting up a new environment
+
+```sh
+envault envs create --app billing --type Staging          # starts empty
+envault import .env.example --app billing --env staging --generate
+printf '%s' "$STRIPE_KEY" | envault set STRIPE_SECRET --app billing --env staging
+```
+
+`import` adds the keys the environment is missing from a template such as `.env.example`, with the template's values. It never changes variables that already exist. With `--generate`, keys Envault knows how to generate (`APP_KEY`, passwords, JWT secrets, key pairs) get fresh values instead of the template's placeholders.
+
+### Set
+
+```sh
+envault set STRIPE_SECRET --app billing --env staging            # prompts without echoing
+printf '%s' "$VALUE" | envault set STRIPE_SECRET --app billing --env staging
+```
+
+Saves one value. The environment must already have the key; add `--create` to add it. Saving a value clears the variable's rotation flag.
+
+### Generate
+
+```sh
+envault generate APP_KEY JWT_SECRET --app billing --env staging
+```
+
+Envault generates and saves new values on the server. The CLI never sees them; run `envault pull` where you need them. This is how an agent can rotate a flagged secret without reading it. Key pairs, such as Passport's, are saved together. Add `--create` for keys the environment doesn't have yet.
+
+### Push
+
+```sh
+envault push --app billing --env local
+```
+
+Sends changed and new keys from your `.env` (or `--file`) to Envault, after listing which keys will change; `--force` skips the question. It only works for environments whose type an admin marked **Local development**, so a laptop's `.env` can never overwrite staging or production.
 
 ### Self-update
 
