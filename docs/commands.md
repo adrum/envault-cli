@@ -22,7 +22,13 @@ and enter this code:
 
 Signing in over SSH or on a machine without a browser? Use `--no-browser`, then open the link on any device, such as your phone, and enter the code.
 
-The approval screen has an **Also allow changes** box, off by default. Tick it only if this login needs the [commands that change things](#managing-environments-and-variables), and leave it off for logins AI agents use unless they need to set things up. To change your mind, run `envault login` again.
+The approval screen asks what the login may change:
+
+- **Read only** (the default): nothing.
+- **Propose changes**: the [commands that change things](#managing-environments-and-variables) queue their changes as a proposal, which someone approves on the **Proposals** page in Envault before anything changes. The right choice for AI agents.
+- **Make changes directly**: changes apply at once, except in environments whose type needs approval.
+
+To change your mind, run `envault login` again.
 
 `envault login` needs Envault 3.11 or later. With an older server, use [`envault setup`](#setup-tokens) instead.
 
@@ -99,7 +105,8 @@ These commands look at and change apps on the server. They're built for scripts 
 - **No values are printed.** `vars` lists keys only, `set` reads the value from stdin or a hidden prompt (never from the command line, where it would end up in shell history or an agent's transcript), and `generate` has Envault create values it never sends back.
 - **No linked folder needed.** Say what to act on with `--server`, `--app` and `--env`, or `ENVAULT_SERVER`, `ENVAULT_APP` and `ENVAULT_ENV`. In a linked folder they default to its link.
 - **`--json`** prints the server's answer for scripts. It never includes values.
-- **Permissions apply.** Changes need a login approved with **Also allow changes**, and you can only change what you could change in the web app.
+- **Permissions apply.** Changes need a login approved to propose or make changes, and you can only change what you could change in the web app.
+- **Proposals.** With a login that proposes changes, or in an environment that needs approval, `set`, `generate`, `import` and `push` queue their changes instead of applying them, and print where to review them. See [proposals](#proposals).
 
 ### Looking around
 
@@ -154,6 +161,18 @@ envault push --app billing --env local
 ```
 
 Sends changed and new keys from your `.env` (or `--file`) to Envault, after listing which keys will change; `--force` skips the question. It only works for environments whose type an admin marked **Local development**, so a laptop's `.env` can never overwrite staging or production.
+
+### Proposals
+
+```sh
+envault proposals --pending                 # proposals waiting for review
+envault proposals --app billing --env production
+envault proposals --wait 12                 # wait until #12 is reviewed
+```
+
+Changes queued for approval collect in one proposal per person, app and environment until someone reviews it on the **Proposals** page in Envault. There they see a diff (values stay hidden until they choose to show them) and approve all of it, some of it, or reject it. Generated values are only created when the proposal is approved. A change to a variable that someone edited after it was proposed is skipped rather than overwriting the newer value. Proposals expire after 7 days.
+
+`--wait` checks every few seconds until the proposal is reviewed, prints what happened to each change, and exits 0 if anything was approved or 1 if not, so an agent can wait for the person before carrying on.
 
 ### Self-update
 
