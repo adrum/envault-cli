@@ -205,7 +205,8 @@ struct Target {
     /// Pick a connection by server when the project has several
     #[arg(long)]
     server: Option<String>,
-    /// Pick a connection by app id when the project has several
+    /// Pick a connection by app id when the project has several, or, in a
+    /// folder that isn't linked to it, the app to read (by id or slug) with your login
     #[arg(long)]
     app: Option<String>,
 }
@@ -727,9 +728,24 @@ fn sync(dir: &Path, filename: &str, values: &[(String, String)], flags: &SyncFla
 }
 
 fn run_command(store: &Path, dir: &Path, target: &Target, command: &[String]) -> Result<ExitCode> {
-    let (_, connection) = connection(store, dir, target, false)?;
-    let env = target.env.as_deref().or(connection.env.as_deref());
-    let values = fetch(store, &connection, env)?.values;
+    // A linked folder uses its link. With --app, a folder that isn't linked
+    // (or has no link to that app) reads the environment directly with your
+    // login, so values reach only the child process and never touch disk.
+    let linked = connection(store, dir, target, false);
+    let values = match (linked, target.app.as_deref()) {
+        (Ok((_, connection)), _) => {
+            let env = target.env.as_deref().or(connection.env.as_deref());
+            fetch(store, &connection, env)?.values
+        }
+        (Err(_), Some(app)) => {
+            let server = default_server(store, target.server.as_deref())?;
+            let env = target.env.as_deref().context(
+                "which environment? Pass --env with --app (see `envault envs --app <app>`).",
+            )?;
+            api::environment_values(store, &api::base_url(&server), app, env)?.values()
+        }
+        (Err(error), None) => return Err(error),
+    };
 
     let (program, args) = command.split_first().context("no command given")?;
     let mut process = Process::new(program);
