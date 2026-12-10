@@ -22,7 +22,7 @@ and enter this code:
 
 Signing in over SSH or on a machine without a browser? Use `--no-browser`, then open the link on any device, such as your phone, and enter the code.
 
-Servers older than Envault 3.11 don't offer the device flow. With those, the CLI signs in through a browser on the same computer instead, which needs `http://127.0.0.1` in the server's `MCP_REDIRECT_DOMAINS`.
+`envault login` needs Envault 3.11 or later. With an older server, use [`envault setup`](#setup-tokens) instead.
 
 ### Link
 
