@@ -169,6 +169,17 @@ enum Command {
         #[command(flatten)]
         scope: manage::Scope,
     },
+    /// List proposals (changes waiting for approval in Envault), or wait for one.
+    Proposals {
+        /// Only proposals still waiting for review
+        #[arg(long)]
+        pending: bool,
+        /// Wait until this proposal is reviewed; exits 0 if anything was approved, 1 if not
+        #[arg(long, value_name = "ID")]
+        wait: Option<u64>,
+        #[command(flatten)]
+        scope: manage::Scope,
+    },
     /// Update the Envault CLI to the latest release.
     SelfUpdate,
 }
@@ -303,6 +314,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Some(Command::Push { file, force, scope }) => {
             manage::push(&store, &dir, &scope, &file, force)
         }
+        Some(Command::Proposals {
+            pending,
+            wait,
+            scope,
+        }) => match wait {
+            Some(id) => manage::wait_for_proposal(&store, &dir, &scope, id),
+            None => manage::proposals(&store, &dir, &scope, pending),
+        },
         Some(Command::SelfUpdate) => update::self_update().map(|()| ExitCode::SUCCESS),
         None => match cli.legacy.as_slice() {
             [] => pull(&store, &dir, &Target::default(), &cli.sync),
@@ -341,12 +360,17 @@ fn login(store: &Path, server: &str, open_browser: bool) -> Result<ExitCode> {
     let user = api::user(store, server)?;
     let base = api::base_url(server);
     println!("Logged in to {base} as {} ({}).", user.name, user.email);
-    if user.can_write {
-        println!("This login can make changes (envs create, set, generate, import, push).");
-    } else {
-        println!(
-            "This login can read only. To make changes, log in again and tick \"Also allow changes\"."
-        );
+    match user.write_access.as_deref() {
+        Some("direct") => println!(
+            "This login can make changes directly (except in environments that need approval)."
+        ),
+        Some("propose") => println!(
+            "This login can propose changes; they wait on the Proposals page in Envault until someone approves them."
+        ),
+        _ if user.can_write => println!("This login can make changes."),
+        _ => println!(
+            "This login can read only. To make or propose changes, log in again and choose that when you approve."
+        ),
     }
 
     let current = current_server(store)?;

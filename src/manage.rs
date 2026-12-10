@@ -132,6 +132,121 @@ fn list(keys: &[String]) -> String {
     }
 }
 
+/// When the server queued a write for approval instead of applying it, says
+/// so (with where to review it) and returns true.
+fn report_queued(answer: &Value) -> bool {
+    if answer.get("queued").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    let proposal = &answer["proposal"];
+    let changes = proposal["changes"].as_u64().unwrap_or(0);
+    println!(
+        "Queued for approval in proposal #{} ({changes} {} waiting). Nothing changes until someone approves it:\n  {}",
+        proposal["id"],
+        if changes == 1 { "change" } else { "changes" },
+        str_of(proposal, "url")
+    );
+    println!(
+        "Run `envault proposals --wait {}` to wait for the review.",
+        proposal["id"]
+    );
+    true
+}
+
+/// `envault proposals`: proposals you can see, newest first.
+pub fn proposals(store: &Path, dir: &Path, scope: &Scope, pending: bool) -> Result<ExitCode> {
+    let target = resolve(store, dir, scope)?;
+    let mut path = String::from("proposals?");
+    if pending {
+        path.push_str("pending=1&");
+    }
+    if let Some(app) = &scope.app {
+        path.push_str(&format!("app={}&", api::segment(app)));
+        if let Some(env) = &scope.env {
+            path.push_str(&format!("env={}", api::segment(env)));
+        }
+    }
+    let answer = api::request_v2(store, &target.server, Method::GET, &path, None)?;
+    if scope.json {
+        return print_json(&answer);
+    }
+
+    let proposals = answer["proposals"].as_array().cloned().unwrap_or_default();
+    if proposals.is_empty() {
+        println!("No proposals.");
+    }
+    for proposal in proposals {
+        let keys: Vec<String> = proposal["changes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| format!("{} ({})", str_of(c, "key"), str_of(c, "status")))
+            .collect();
+        println!(
+            "#{}  {} ({})  {}  by {}",
+            proposal["id"],
+            str_of(&proposal, "app"),
+            str_of(&proposal, "environment"),
+            str_of(&proposal, "status").replace('_', " "),
+            proposal["proposed_by"].as_str().unwrap_or("someone")
+        );
+        println!("    {}", keys.join(", "));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `envault proposals --wait ID`: polls until the proposal is reviewed or
+/// expires, then reports what happened to each change. Exits 0 if anything
+/// was approved, 1 if not.
+pub fn wait_for_proposal(store: &Path, dir: &Path, scope: &Scope, id: u64) -> Result<ExitCode> {
+    let target = resolve(store, dir, scope)?;
+    let path = format!("proposals/{id}");
+    let mut told = false;
+
+    let proposal = loop {
+        let answer = api::request_v2(store, &target.server, Method::GET, &path, None)?;
+        let proposal = answer["proposal"].clone();
+        if str_of(&proposal, "status") != "pending" {
+            break proposal;
+        }
+        if !told && !scope.json {
+            println!(
+                "Waiting for proposal #{id} to be reviewed at {}",
+                str_of(&proposal, "url")
+            );
+            told = true;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    };
+
+    let status = str_of(&proposal, "status").to_string();
+    if scope.json {
+        let _ = print_json(&json!({ "proposal": proposal }))?;
+    } else {
+        let by = proposal["reviewed_by"].as_str().unwrap_or("someone");
+        println!(
+            "Proposal #{id} was {}{}.",
+            status.replace('_', " "),
+            if status == "expired" {
+                String::new()
+            } else {
+                format!(" by {by}")
+            }
+        );
+        if let Some(note) = proposal["review_note"].as_str() {
+            println!("Note: {note}");
+        }
+        for change in proposal["changes"].as_array().into_iter().flatten() {
+            println!("  {}: {}", str_of(change, "key"), str_of(change, "status"));
+        }
+    }
+    Ok(if status == "approved" || status == "partially_approved" {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
 /// `envault apps`: the apps you can see and their environments.
 pub fn apps(store: &Path, dir: &Path, scope: &Scope) -> Result<ExitCode> {
     let target = resolve(store, dir, scope)?;
@@ -386,6 +501,9 @@ pub fn set(store: &Path, dir: &Path, scope: &Scope, key: &str, create: bool) -> 
     if scope.json {
         return print_json(&answer);
     }
+    if report_queued(&answer) {
+        return Ok(ExitCode::SUCCESS);
+    }
     let verb = if answer.get("created").and_then(Value::as_bool) == Some(true) {
         "Created"
     } else {
@@ -492,6 +610,9 @@ pub fn generate(
     if scope.json {
         return print_json(&answer);
     }
+    if report_queued(&answer) {
+        return Ok(ExitCode::SUCCESS);
+    }
     for saved in answer
         .get("saved")
         .and_then(Value::as_array)
@@ -555,6 +676,17 @@ pub fn import(
     )?;
     if scope.json {
         return print_json(&answer);
+    }
+    if report_queued(&answer) {
+        println!("  to add: {}", list(&strings(&answer, "created")));
+        if generate {
+            println!("  to generate: {}", list(&strings(&answer, "generated")));
+        }
+        println!(
+            "  already there, unchanged: {}",
+            list(&strings(&answer, "skipped"))
+        );
+        return Ok(ExitCode::SUCCESS);
     }
     println!(
         "Imported {} into {} ({}):",
@@ -651,6 +783,9 @@ pub fn push(store: &Path, dir: &Path, scope: &Scope, file: &Path, force: bool) -
     )?;
     if scope.json {
         return print_json(&answer);
+    }
+    if report_queued(&answer) {
+        return Ok(ExitCode::SUCCESS);
     }
     println!(
         "Pushed: {} changed, {} added.",

@@ -162,6 +162,9 @@ pub struct User {
     /// Whether the login was approved with "Also allow changes".
     #[serde(default)]
     pub can_write: bool,
+    /// "read", "propose" (changes wait for approval) or "direct".
+    #[serde(default)]
+    pub write_access: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
