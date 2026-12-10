@@ -324,6 +324,13 @@ pub fn request_v2(
         ),
         (403, Some(m)) if m != "This action is unauthorized." => bail!("{m}"),
         (403, _) => bail!("your account isn't allowed to do that in this app."),
+        (404, Some(m)) if m.starts_with("The route ") => bail!(
+            "{} doesn't support this yet{}. Update the Envault server to the latest release.",
+            base_url(server),
+            server_version(server)
+                .map(|v| format!(" (it runs Envault {v})"))
+                .unwrap_or_default()
+        ),
         (404, Some(m))
             if !m.contains("could not be found") && !m.starts_with("No query results") =>
         {
@@ -333,4 +340,18 @@ pub fn request_v2(
         (_, Some(m)) => bail!("{m}"),
         (status, None) => bail!("the server answered {status}."),
     }
+}
+
+/// The Envault release a server runs, from its public sign-in details, when
+/// it says (3.12 and later).
+pub fn server_version(server: &str) -> Option<String> {
+    let answer: serde_json::Value = client()
+        .ok()?
+        .get(format!("{}/api/v2/cli", base_url(server)))
+        .header("Accept", "application/json")
+        .send()
+        .ok()?
+        .json()
+        .ok()?;
+    answer["server_version"].as_str().map(str::to_string)
 }
