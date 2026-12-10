@@ -127,6 +127,15 @@ enum Command {
         #[command(flatten)]
         scope: manage::Scope,
     },
+    /// Test whether a variable holds an expected value, read from stdin or a hidden prompt.
+    /// Only a hash leaves this computer. Prints match, no match, missing or empty;
+    /// exits 0 on a match, 1 on no match, 2 when missing or empty, 3 on an error.
+    Test {
+        /// The variable, e.g. STRIPE_SECRET
+        key: String,
+        #[command(flatten)]
+        scope: manage::Scope,
+    },
     /// Have Envault generate and save new values (APP_KEY, passwords, key pairs) without showing them.
     Generate {
         /// The variables, e.g. APP_KEY JWT_SECRET
@@ -280,6 +289,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Some(Command::Set { key, create, scope }) => {
             manage::set(&store, &dir, &scope, &key, create)
         }
+        Some(Command::Test { key, scope }) => manage::test(&store, &dir, &scope, &key),
         Some(Command::Generate {
             keys,
             create,

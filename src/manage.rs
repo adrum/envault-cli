@@ -395,6 +395,53 @@ pub fn set(store: &Path, dir: &Path, scope: &Scope, key: &str, create: bool) -> 
     Ok(ExitCode::SUCCESS)
 }
 
+/// `envault test KEY`: whether a variable holds the value read from stdin or
+/// a hidden prompt. Only its SHA-256 leaves this computer; the server compares
+/// keyed fingerprints in constant time and answers match, no match, missing
+/// or empty. Exits 0 on a match, 1 on no match, 2 when missing or empty and 3
+/// on an error such as hitting the rate limit.
+pub fn test(store: &Path, dir: &Path, scope: &Scope, key: &str) -> Result<ExitCode> {
+    // Errors exit 3, so scripts can tell them from "no match" (1).
+    test_value(store, dir, scope, key).or_else(|error| {
+        eprintln!("\x1b[31mError:\x1b[0m {error:#}");
+        Ok(ExitCode::from(3))
+    })
+}
+
+fn test_value(store: &Path, dir: &Path, scope: &Scope, key: &str) -> Result<ExitCode> {
+    use sha2::{Digest, Sha256};
+
+    let target = resolve(store, dir, scope)?;
+    let path = format!(
+        "{}/variables/{}/test",
+        target.env_path()?,
+        api::segment(key)
+    );
+    let expected = read_value(key)?;
+    let digest = format!("{:x}", Sha256::digest(expected.as_bytes()));
+    drop(expected);
+
+    let answer = api::request_v2(
+        store,
+        &target.server,
+        Method::POST,
+        &path,
+        Some(&json!({ "sha256": digest })),
+    )?;
+    let result = str_of(&answer, "result").to_string();
+    if scope.json {
+        let _ = print_json(&answer)?;
+    } else {
+        println!("{}", result.replace('_', " "));
+    }
+    Ok(match result.as_str() {
+        "match" => ExitCode::SUCCESS,
+        "no_match" => ExitCode::from(1),
+        "missing" | "empty" => ExitCode::from(2),
+        other => bail!("unexpected answer from the server: {other}"),
+    })
+}
+
 /// Edit distance between two keys, ignoring case, for the typo warning.
 fn distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.to_ascii_uppercase().chars().collect();
